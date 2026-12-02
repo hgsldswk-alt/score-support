@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>牌局比分 · Score Keeper</title>
+<style>
+:root{--felt:#1F6B57;--felt2:#2A8A6F;--red:#D9443A;--gold:#E2A93B;--indigo:#3B5B9A;--bg:#F4F1EA;--card:#fff;--ink:#1E2421;--muted:#7A817D}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"PingFang SC","Hiragino Sans",sans-serif;padding:16px;max-width:520px;margin:0 auto}
+.hero{border-radius:20px;padding:16px 18px;background:linear-gradient(140deg,var(--felt),var(--felt2));color:#fff;margin-bottom:12px}
+.hero h1{font-size:20px}.hero p{opacity:.85;font-size:13px}
+.row{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:16px;padding:10px 14px;margin-top:8px;box-shadow:0 2px 8px rgba(0,0,0,.05)}
+.av{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:#fff;font-weight:800}
+.row b{flex:1}.pos{color:var(--felt);font-weight:800;font-size:20px}.neg{color:var(--red);font-weight:800;font-size:20px}
+h2{font-size:15px;margin:18px 0 6px;color:var(--muted)}
+.pay{background:var(--card);border-radius:14px;padding:10px 14px;margin-top:6px}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:14px;overflow:hidden;font-size:13px}
+th,td{padding:6px 4px;text-align:center;border-bottom:1px solid #eee}th{background:#F7F4EE}
+.detail{overflow-x:auto;border-radius:14px}.detail th{min-width:64px;overflow-wrap:anywhere}.detail td{white-space:nowrap}
+.cta{display:flex;gap:8px;margin-top:18px}.cta a{display:grid;place-items:center;flex:1;min-height:48px;padding:10px;border-radius:14px;font-weight:700;text-align:center;text-decoration:none}
+.get{background:var(--ink);color:#fff}.open{background:#fff;color:var(--felt);border:2px solid var(--felt)}
+.copy{width:100%;min-height:48px;margin-top:8px;padding:12px;border-radius:14px;border:0;background:var(--gold);color:var(--ink);font:inherit;font-weight:700}
+.trend{display:block;width:100%;background:var(--card);border-radius:14px}
+#manual-code{width:100%;margin-top:8px}
+.err{padding:40px 0;text-align:center;color:var(--muted)}
+.ref{font:700 20px ui-monospace,monospace;letter-spacing:.04em}
+</style>
+</head>
+<body>
+<div id="app"><p class="err">读取中…</p></div>
+<script>
+const COLORS=["#D9443A","#1F6B57","#3B5B9A","#E2A93B","#8A5A9E","#2E8FA6","#C46A2B","#5B7F3A","#B23A6B","#44546A","#9C7A2E","#2F6F8F"];
+const STORE="https://apps.apple.com/app/id6840640486";
+const APP_IMPORT='scorekeep://j#';
+const MAX_JSON_BYTES=2000000, MAX_CODE_BYTES=Math.floor((MAX_JSON_BYTES*4+2)/3);
+const REF=/^[A-F0-9]{12}$/;
+const T={zh:{lead:"局",pay:"散场结算",none:"已打平，不用转账",give:"给",detail:"每局明细",get:"获取 App",open:"在 App 中打开",copy:"复制口令（打开 App 粘贴）",copied:"已复制",bad:"链接不完整，请让朋友重新分享",yuan:"元"},
+ ja:{lead:"局",pay:"精算",none:"全員プラマイゼロ",give:"→",detail:"各局の記録",get:"App を入手",open:"App で開く",copy:"コードをコピー",copied:"コピーしました",bad:"リンクが不完全です",yuan:""},
+ en:{lead:"rounds",pay:"Settle up",none:"All square",give:"pays",detail:"Round by round",get:"Get the App",open:"Open in App",copy:"Copy code",copied:"Copied",bad:"This link is incomplete",yuan:""}};
+const L=(navigator.language||"en").startsWith("ja")?T.ja:(navigator.language||"").startsWith("zh")?T.zh:T.en;
+const referenceCopy=L===T.ja
+  ? ['共有コード','同じコードが表示された共有リンクから、全局の記録を開けます。']
+  : L===T.zh ? ['分享编号','请打开群里同编号的比分链接，查看完整逐局明细。']
+  : ['Share reference','Open the score link with this reference in your chat to see every round.'];
+const trendTitle=L===T.ja?"累計点の推移":L===T.zh?"累计比分走势":"Score trend";
+const unbalanced=L===T.ja?"合計が0点ではないため、精算できません。":L===T.zh?"总分不为零，无法生成转账方案。":"Points don’t add up to zero. There is no transfer plan.";
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function b64(s){
+  if(s.length>MAX_CODE_BYTES||!/^[A-Za-z0-9_-]+$/.test(s))throw new Error('Invalid score code');
+  s=s.replace(/-/g,"+").replace(/_/g,"/");
+  while(s.length%4)s+="=";
+  return Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+}
+async function inflate(bytes){
+  if(bytes.length>MAX_JSON_BYTES)throw new Error('Score code is too large');
+  const decoder=new TextDecoder();
+  if(bytes[0]===123){
+    try{return JSON.parse(decoder.decode(bytes))}catch{}
+  }
+  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  let text='', length=0;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)return JSON.parse(text+decoder.decode());
+    length+=value.byteLength;
+    if(length>MAX_JSON_BYTES){
+      await reader.cancel();
+      throw new Error('Score code is too large');
+    }
+    text+=decoder.decode(value,{stream:true});
+  }
+}
+// 与 App 一致：先把净额拆成尽可能多的零和组。
+function settle(tot){
+  const players=tot.map((_,i)=>i).filter(i=>tot[i]!==0);
+  if(players.length<2||players.length>12||tot.reduce((a,b)=>a+b,0)!==0)return [];
+  const size=1<<players.length,sums=Array(size).fill(0),groups=sums.slice(),previous=sums.slice(),out=[];
+  for(let mask=1;mask<size;mask++){
+    const first=mask&-mask;
+    sums[mask]=sums[mask^first]+tot[players[Math.log2(first)]];
+    for(let bits=mask;bits;bits&=bits-1){
+      const subset=mask^(bits&-bits);
+      if(groups[subset]>=groups[previous[mask]])previous[mask]=subset;
+    }
+    groups[mask]=groups[previous[mask]]+Number(sums[mask]===0);
+  }
+  let group=size-1;
+  for(let mask=previous[group];;mask=previous[mask]){
+    if(sums[mask]===0){
+      const members=new Set(players.filter((_,i)=>((group^mask)&(1<<i))!==0));
+      out.push(...settleGroup(tot.map((v,i)=>members.has(i)?v:0)));
+      group=mask;
+    }
+    if(mask===0)return out;
+  }
+}
+function settleGroup(tot){
+  let d=tot.map((v,i)=>[i,-v]).filter(x=>x[1]>0),c=tot.map((v,i)=>[i,v]).filter(x=>x[1]>0),out=[];
+  while(d.length&&c.length){d.sort((a,b)=>b[1]-a[1]);c.sort((a,b)=>b[1]-a[1]);const p=Math.min(d[0][1],c[0][1]);
+    out.push([d[0][0],c[0][0],p]);d[0][1]-=p;c[0][1]-=p;d=d.filter(x=>x[1]);c=c.filter(x=>x[1])}
+  return out}
+function trend(p){
+  if(!p.r.length)return "";
+  const series=p.p.map((_,i)=>{let sum=0;return [0,...p.r.map(row=>sum+=row[i])]});
+  let low=0,high=0;
+  for(const values of series)for(const score of values){low=Math.min(low,score);high=Math.max(high,score)}
+  const lines=series.map((values,i)=>{
+    const color=COLORS[p.c[i]]||COLORS[i];
+    const points=values.map((v,round)=>`${8+round*344/p.r.length},${8+(high===low ? 0.5 : (high-v)/(high-low))*96}`).join(" ");
+    return `<polyline fill="none" stroke="${color}" stroke-width="2" points="${points}"><title>${esc(p.p[i])}</title></polyline>`;
+  }).join("");
+  return `<h2>${trendTitle}</h2><svg class="trend" viewBox="0 0 360 112" role="img" aria-label="${trendTitle}">${lines}</svg>`;
+}
+(async()=>{
+  const app=document.getElementById("app"),code=location.hash.slice(1);
+  const params=new URLSearchParams(location.search);
+  const shortCode=code.startsWith('ref-')?code.slice(4):'';
+  if(REF.test(shortCode)){
+    app.innerHTML=`<div class="hero"><h1>${referenceCopy[0]}</h1><p class="ref">${shortCode}</p></div><p>${referenceCopy[1]}</p><div class="cta"><a class="get" href="${STORE}">${L.get}</a></div>`;
+    return;
+  }
+  let p;try{
+    p=await inflate(b64(code));
+    if(p.v!==1||typeof p.n!=="string"||!Array.isArray(p.p)||p.p.length<2||p.p.length>12||!p.p.every(n=>typeof n==="string")||
+       !Array.isArray(p.r)||!["mahjong","doudizhu","poker","general"].includes(p.k)||
+       !Number.isFinite(p.m)||p.m<0||p.m>1000000||!Array.isArray(p.c)||p.c.length!==p.p.length||!p.c.every(Number.isInteger)||
+       !p.r.every(r=>Array.isArray(r)&&r.length===p.p.length&&r.every(v=>Number.isInteger(v)&&Math.abs(v)<=999999999)
+         &&(p.k==="general"||r.reduce((sum,v)=>sum+v,0)===0)))throw 0;
+  }
+  catch(e){app.innerHTML=`<p class="err">${L.bad}</p><div class="cta"><a class="get" href="${STORE}">${L.get}</a></div>`;return}
+  const tot=p.p.map((_,i)=>p.r.reduce((s,r)=>s+r[i],0)),ord=p.p.map((_,i)=>i).sort((a,b)=>tot[b]-tot[a]||a-b);
+  const fmt=v=>(v>0?"+":"")+v,amt=v=>p.m>0?`${Math.round(v*p.m*100)/100}${L.yuan}`:v,ini=n=>{const a=[...n];return /[㐀-鿿]/.test(n)?a[a.length-1]:(a[0]||"?").toUpperCase()};
+  const appURL=APP_IMPORT+code;
+  const reference=params.get('ref')||'';
+  let h=`<div class="hero"><h1>${esc(p.n)}</h1><p>${p.r.length} ${L.lead}</p>${REF.test(reference)?`<p>${referenceCopy[0]} · ${reference}</p>`:""}</div>`;
+  h+=`<div class="cta"><a class="get" href="${STORE}">${L.get}</a><a class="open" href="${appURL}">${L.open}</a></div><button class="copy" id="cp">${L.copy}</button><textarea id="manual-code" aria-label="${L.copy}" readonly hidden></textarea>`;
+  ord.forEach((i,k)=>{h+=`<div class="row"><div class="av" style="background:${COLORS[p.c[i]%12]}">${esc(ini(p.p[i]))}</div><b>${["🥇","🥈","🥉"][k]||""} ${esc(p.p[i])}</b><span class="${tot[i]<0?"neg":"pos"}">${fmt(tot[i])}</span></div>`});
+  const s=settle(tot);h+=`<h2>${L.pay}</h2>`;
+  h+=s.length?s.map(([f,t,a])=>`<div class="pay">${esc(p.p[f])} ${L.give} ${esc(p.p[t])}　<b>${amt(a)}</b></div>`).join(""):`<div class="pay">${tot.some(v=>v!==0)?unbalanced:L.none}</div>`;
+  h+=trend(p);
+  h+=`<h2>${L.detail}</h2><div class="detail"><table><tr><th>#</th>${p.p.map(n=>`<th>${esc(n)}</th>`).join("")}</tr>`+
+    p.r.map((r,k)=>`<tr><td>${k+1}</td>${r.map(v=>`<td style="color:${v<0?"var(--red)":"var(--felt)"}">${fmt(v)}</td>`).join("")}</tr>`).join("")+`</table></div>`;
+  app.innerHTML=h;
+  const copy=document.getElementById("cp");
+  copy.onclick=async()=>{
+    const text=`${p.n} #SCORE1#${code}#`;
+    try{await navigator.clipboard.writeText(text);copy.textContent=L.copied}
+    catch{const field=document.getElementById("manual-code");field.value=text;field.hidden=false;field.focus();field.select()}
+  };
+  const ua=navigator.userAgent;
+  const isiOS=/iPhone|iPad|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(params.get('scan')==='1'&&isiOS&&!/MicroMessenger|Line\//i.test(ua)&&document.visibilityState==='visible'){
+    location.assign(appURL);
+  }
+})();
+</script>
+</body>
+</html>
